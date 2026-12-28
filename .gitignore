@@ -1,3 +1,5 @@
+/.direnv
+/.envrc
 /target
 /tmp.json
 /out.json
