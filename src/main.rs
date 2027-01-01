@@ -24,7 +24,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{PathBuf},
     sync::Arc,
 };
 use tokio::{io::AsyncReadExt, sync::RwLock};
@@ -82,7 +82,7 @@ enum Handler {
         record_text: Option<regex::Regex>,
         reject: Option<regex::Regex>,
     },
-    Replay(PathBuf),
+    Replay(Vec<PathBuf>),
 }
 
 fn process_uri(uri: Uri) -> Uri {
@@ -107,6 +107,17 @@ fn process_uri(uri: Uri) -> Uri {
         }
     }
     Uri::from_parts(parts).unwrap_or(uri)
+}
+
+async fn open_first(dirs: &Vec<PathBuf>, child_path: PathBuf) -> tokio::io::Result<tokio::fs::File> {
+    let mut last_err: Option<tokio::io::Error> = None;
+    for dir in dirs {
+        match tokio::fs::File::open(dir.join(&child_path)).await {
+            Ok(f) => return Ok(f),
+            Err(e) => last_err = Some(e)
+        }
+    }
+    Err(last_err.unwrap())
 }
 
 impl HttpHandler for Handler {
@@ -341,21 +352,21 @@ impl HttpHandler for Handler {
                         };
                     }
                 }
-                Self::Replay(dir) => match req.method().as_str() {
+                Self::Replay(dirs) => match req.method().as_str() {
                     "CONNECT" => req.into(),
                     "HEAD" | "GET" => {
-                        let mut path = dir.clone();
+                        let mut child_path = PathBuf::new();
                         let url = process_uri(req.uri().clone());
                         if let Some(scheme) = url.scheme_str() {
-                            path.push(scheme);
+                            child_path.push(scheme);
                         }
                         if let Some(auth) = url.authority() {
-                            path.push(auth.to_string());
+                            child_path.push(auth.to_string());
                         }
                         for comp in url.path().split('/').filter(|x| !x.is_empty()) {
-                            path.push(comp);
+                            child_path.push(comp);
                         }
-                        if let Ok(mut file) = tokio::fs::File::open(path).await {
+                        if let Ok(mut file) = open_first(&dirs, child_path).await {
                             let (mut tx, rx) =
                                 mpsc::channel::<Result<hyper::body::Bytes, hudsucker::Error>>(1);
                             let body = Body::from_stream(rx);
@@ -417,7 +428,8 @@ enum Command {
     },
     Replay {
         /// Path to the cache fetched using fetch.nix
-        dir: PathBuf,
+        #[arg(required = true)]
+        dirs: Vec<PathBuf>,
     },
 }
 
@@ -482,7 +494,7 @@ async fn main() -> Result<(), hudsucker::Error> {
         .with_rustls_client()
         .with_ca(ca)
         .with_http_handler(match args.cmd {
-            Command::Replay { dir } => Handler::Replay(dir),
+            Command::Replay { dirs } => Handler::Replay(dirs),
             Command::Record {
                 forget,
                 forget_redirects_to,
